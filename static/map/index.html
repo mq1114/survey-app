@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>地图量测</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+<script src="https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+#app { display: flex; flex-direction: column; height: 100%; position: relative; }
+
+.toolbar {
+  display: flex; align-items: center; gap: 4px; padding: 4px 6px;
+  background: #fff; border-bottom: 1px solid #e0e0e0; flex-shrink: 0; flex-wrap: wrap;
+  z-index: 800;
+}
+.tool-btn {
+  padding: 5px 8px; font-size: 12px; border: 1px solid #ccc; border-radius: 3px;
+  background: #fff; color: #333; cursor: pointer; white-space: nowrap;
+}
+.tool-btn.active { background: #1a5c8a; color: #fff; border-color: #1a5c8a; }
+.tool-btn.danger { border-color: #e74c3c; color: #e74c3c; }
+.tool-sep { width: 1px; height: 18px; background: #e0e0e0; margin: 0 3px; }
+
+.search-wrap { flex: 1; min-width: 80px; position: relative; }
+.search-wrap input {
+  width: 100%; padding: 5px 8px; border: 1px solid #ccc; border-radius: 3px;
+  font-size: 12px; outline: none;
+}
+.search-wrap input:focus { border-color: #1a5c8a; }
+.search-dropdown {
+  position: absolute; top: 100%; left: 0; right: 0; background: #fff;
+  border: 1px solid #e0e0e0; border-top: none; max-height: 220px; overflow-y: auto;
+  display: none; z-index: 999; box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+}
+.search-dropdown.show { display: block; }
+.search-item {
+  padding: 8px 10px; font-size: 12px; border-bottom: 1px solid #f5f5f5;
+  cursor: pointer;
+}
+.search-item:hover, .search-item:active { background: #f0f5fa; }
+.search-item .sname { color: #333; font-weight: 500; }
+.search-item .saddr { color: #999; font-size: 11px; margin-top: 2px; }
+
+#map { flex: 1; width: 100%; position: relative; }
+
+/* live hint during drawing */
+.draw-hint {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+  background: rgba(26,92,138,0.9); color: #fff; padding: 6px 16px;
+  border-radius: 16px; font-size: 12px; z-index: 700; pointer-events: none;
+  display: none;
+}
+.draw-hint.show { display: block; }
+
+/* result card overlay */
+.result-card {
+  position: absolute; bottom: 8px; left: 8px; right: 8px;
+  background: rgba(255,255,255,0.96); border-radius: 10px;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.2); z-index: 700;
+  padding: 10px 12px; font-size: 13px; display: none;
+  max-height: 40vh; overflow-y: auto;
+}
+.result-card.show { display: block; }
+.rc-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.rc-title { font-weight: 600; color: #1a5c8a; font-size: 14px; }
+.rc-close { cursor: pointer; color: #999; font-size: 18px; line-height: 1; padding: 0 4px; }
+.rc-grid { display: flex; flex-wrap: wrap; }
+.rc-item { width: 50%; padding: 3px 0; }
+.rc-item.wide { width: 100%; }
+.rc-lbl { font-size: 11px; color: #888; }
+.rc-val { font-size: 17px; font-weight: 700; color: #1a5c8a; font-family: 'Courier New', monospace; }
+.rc-seg { border-top: 1px solid #eee; margin-top: 4px; padding-top: 4px; }
+.rc-seg .rc-lbl { color: #666; }
+
+.coord-tip {
+  position: absolute; bottom: 2px; left: 4px; background: rgba(255,255,255,0.8);
+  padding: 2px 6px; border-radius: 2px; font-size: 10px; color: #999; z-index: 500;
+  pointer-events: none; font-family: 'Courier New', monospace;
+}
+
+.settings-overlay {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,0.4); z-index: 2000; display: none;
+  justify-content: center; align-items: center;
+}
+.settings-overlay.show { display: flex; }
+.settings-dialog {
+  background: #fff; border-radius: 10px; padding: 20px; width: 280px;
+  box-shadow: 0 8px 30px rgba(0,0,0,0.25);
+}
+.settings-dialog h3 { margin-bottom: 12px; font-size: 16px; color: #1a5c8a; }
+.settings-dialog label { display: block; font-size: 13px; color: #888; margin-bottom: 4px; }
+.settings-dialog input, .settings-dialog select {
+  width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;
+  font-size: 13px; margin-bottom: 12px;
+}
+.settings-dialog .btn-row { display: flex; gap: 8px; justify-content: flex-end; }
+.settings-dialog button {
+  padding: 6px 16px; border-radius: 4px; border: 1px solid #ccc;
+  background: #fff; font-size: 13px; cursor: pointer;
+}
+.settings-dialog button.primary { background: #1a5c8a; color: #fff; border-color: #1a5c8a; }
+
+.toast {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(0,0,0,0.78); color: #fff; padding: 8px 20px;
+  border-radius: 4px; font-size: 13px; z-index: 3000; pointer-events: none;
+  opacity: 0; transition: opacity 0.25s;
+}
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="toolbar" id="toolbar">
+    <button class="tool-btn active" data-mode="pan" id="btn-pan">移动</button>
+    <button class="tool-btn" data-mode="polyline" id="btn-line">量距</button>
+    <button class="tool-btn" data-mode="polygon" id="btn-area">量面积</button>
+    <span class="tool-sep"></span>
+    <button class="tool-btn danger" id="btn-clear" style="display:none">清除</button>
+    <button class="tool-btn" id="btn-screenshot">截图</button>
+    <button class="tool-btn" id="btn-settings">设置</button>
+    <span class="tool-sep"></span>
+    <div class="search-wrap">
+      <input type="text" id="searchInput" placeholder="搜索地名..." autocomplete="off" />
+      <div class="search-dropdown" id="searchDropdown"></div>
+    </div>
+  </div>
+  <div id="map">
+    <div class="draw-hint" id="drawHint"></div>
+    <div id="coordTip" class="coord-tip"></div>
+    <div class="result-card" id="resultCard">
+      <div class="rc-header">
+        <span class="rc-title" id="rcTitle"></span>
+        <span class="rc-close" id="rcClose">&times;</span>
+      </div>
+      <div class="rc-grid" id="rcGrid"></div>
+    </div>
+  </div>
+</div>
+
+<div class="settings-overlay" id="settingsOverlay">
+  <div class="settings-dialog">
+    <h3>底图设置</h3>
+    <label>天地图 Key</label>
+    <input type="text" id="tdtKeyInput" placeholder="输入天地图 key" />
+    <label style="margin-top:4px;">底图选择</label>
+    <select id="basemapSelect">
+      <option value="tdt_img">天地图影像</option>
+      <option value="tdt_vec">天地图矢量</option>
+      <option value="osm">OpenStreetMap</option>
+    </select>
+    <div class="btn-row">
+      <button id="btnSettingCancel">取消</button>
+      <button class="primary" id="btnSettingSave">保存</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function() {
+  var DEFAULT_KEY = '93987088de96ad53c23111b0aea83a30';
+
+  // Init defaults
+  if (!localStorage.getItem('tdt_key')) localStorage.setItem('tdt_key', DEFAULT_KEY);
+  if (!localStorage.getItem('tdt_basemap')) localStorage.setItem('tdt_basemap', 'tdt_img');
+
+  var tdtKey = localStorage.getItem('tdt_key') || DEFAULT_KEY;
+  var basemap = localStorage.getItem('tdt_basemap') || 'tdt_img';
+
+  // ---- State ----
+  var mode = 'pan';
+  var drawLayer;
+  var drawPoints = [];
+  var drawMarkers = [];
+  var drawLine = null;
+  var drawPolygon = null;
+  var currentBasemapLayer = null;
+  var currentAnnoLayer = null;
+  var searchMarker = null;
+  var searchTimer = null;
+
+  // ---- Build Map ----
+  var mapContainer = document.getElementById('map');
+  var map = L.map(mapContainer, {
+    center: [36.06, 103.83],
+    zoom: 13,
+    zoomControl: false,
+    attributionControl: false
+    // Default CRS: EPSG:3857; we will set CRS dynamically if using 天地图
+  });
+  L.control.zoom({ position: 'topright' }).addTo(map);
+
+  // ---- Tile layers ----
+  var osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    subdomains: 'abc', maxZoom: 19
+  });
+
+  function createTDTLayer(layerType, key) {
+    var baseUrl = layerType === 'img'
+      ? 'https://t{s}.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}'
+      : 'https://t{s}.tianditu.gov.cn/vec_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=vec&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}';
+    if (key) baseUrl += '&tk=' + key;
+    return L.tileLayer(baseUrl, {
+      subdomains: '01234567', maxZoom: 18, tileSize: 256
+    });
+  }
+
+  function createTDTAnno(layerType, key) {
+    var annoType = layerType === 'img' ? 'cia' : 'cva';
+    var url = 'https://t{s}.tianditu.gov.cn/' + annoType + '_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=' + annoType + '&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}';
+    if (key) url += '&tk=' + key;
+    return L.tileLayer(url, {
+      subdomains: '01234567', maxZoom: 18, tileSize: 256
+    });
+  }
+
+  function swapBasemap() {
+    if (currentBasemapLayer) { map.removeLayer(currentBasemapLayer); }
+    if (currentAnnoLayer) { map.removeLayer(currentAnnoLayer); currentAnnoLayer = null; }
+    if (basemap === 'tdt_img' && tdtKey) {
+      currentBasemapLayer = createTDTLayer('img', tdtKey).addTo(map);
+      currentAnnoLayer = createTDTAnno('img', tdtKey).addTo(map);
+    } else if (basemap === 'tdt_vec' && tdtKey) {
+      currentBasemapLayer = createTDTLayer('vec', tdtKey).addTo(map);
+      currentAnnoLayer = createTDTAnno('vec', tdtKey).addTo(map);
+    } else {
+      currentBasemapLayer = osmLayer.addTo(map);
+    }
+  }
+  swapBasemap();
+
+  drawLayer = L.featureGroup().addTo(map);
+
+  // ---- Coordinate display ----
+  var coordTip = document.getElementById('coordTip');
+  map.on('mousemove', function(e) {
+    coordTip.textContent = 'Lon: ' + e.latlng.lng.toFixed(6) + '  Lat: ' + e.latlng.lat.toFixed(6);
+  });
+
+  // ---- Mode ----
+  var drawHint = document.getElementById('drawHint');
+
+  function setMode(newMode) {
+    mode = newMode;
+    document.querySelectorAll('.tool-btn[data-mode]').forEach(function(b) {
+      b.classList.toggle('active', b.dataset.mode === mode);
+    });
+    if (mode === 'pan') {
+      mapContainer.style.cursor = '';
+      map.dragging.enable();
+      map.doubleClickZoom.enable();
+      map.off('click', onDrawClick);
+      map.off('dblclick', onDrawFinish);
+      drawHint.classList.remove('show');
+    } else if (mode === 'polyline') {
+      mapContainer.style.cursor = 'crosshair';
+      map.dragging.disable();
+      map.doubleClickZoom.disable();
+      map.on('click', onDrawClick);
+      map.on('dblclick', onDrawFinish);
+      drawHint.textContent = '点击添加折线顶点，双击完成量测';
+      drawHint.classList.add('show');
+    } else if (mode === 'polygon') {
+      mapContainer.style.cursor = 'crosshair';
+      map.dragging.disable();
+      map.doubleClickZoom.disable();
+      map.on('click', onDrawClick);
+      map.on('dblclick', onDrawFinish);
+      drawHint.textContent = '点击添加多边形顶点，双击完成量测';
+      drawHint.classList.add('show');
+    }
+    updateClearBtn();
+  }
+
+  document.getElementById('btn-pan').addEventListener('click', function() { setMode('pan'); });
+  document.getElementById('btn-line').addEventListener('click', function() { setMode('polyline'); });
+  document.getElementById('btn-area').addEventListener('click', function() { setMode('polygon'); });
+
+  // ---- Drawing ----
+  function onDrawClick(e) {
+    drawPoints.push([e.latlng.lng, e.latlng.lat]);
+    var color = mode === 'polyline' ? '#e67e22' : '#1a5c8a';
+    var marker = L.circleMarker(e.latlng, {
+      radius: 6, color: color, fillColor: '#fff', fillOpacity: 1, weight: 2.5
+    }).addTo(drawLayer);
+    drawMarkers.push(marker);
+    redrawShape();
+    updateClearBtn();
+    // Show live measurement during drawing
+    showLiveResult();
+  }
+
+  function onDrawFinish(e) {
+    L.DomEvent.stop(e);
+    if (drawPoints.length < 2) { clearDrawing(); return; }
+    if (mode === 'polygon' && drawPoints.length < 3) { clearDrawing(); return; }
+    redrawShape();
+    showFinalResult();
+    lockDrawing();
+  }
+
+  function redrawShape() {
+    if (drawLine) { drawLayer.removeLayer(drawLine); drawLine = null; }
+    if (drawPolygon) { drawLayer.removeLayer(drawPolygon); drawPolygon = null; }
+    if (drawPoints.length >= 2) {
+      var latlngs = drawPoints.map(function(p) { return [p[1], p[0]]; });
+      if (mode === 'polyline') {
+        drawLine = L.polyline(latlngs, { color: '#e67e22', weight: 3 }).addTo(drawLayer);
+      } else {
+        if (drawPoints.length >= 3) {
+          drawPolygon = L.polygon(latlngs, {
+            color: '#1a5c8a', weight: 2, fillColor: '#2980b9', fillOpacity: 0.15
+          }).addTo(drawLayer);
+        }
+      }
+    }
+  }
+
+  function lockDrawing() {
+    map.off('click', onDrawClick);
+    map.off('dblclick', onDrawFinish);
+    mapContainer.style.cursor = '';
+    map.dragging.enable();
+    map.doubleClickZoom.enable();
+    drawHint.classList.remove('show');
+    updateClearBtn();
+  }
+
+  function clearDrawing() {
+    drawPoints = [];
+    drawMarkers.forEach(function(m) { drawLayer.removeLayer(m); });
+    drawMarkers = [];
+    if (drawLine) { drawLayer.removeLayer(drawLine); drawLine = null; }
+    if (drawPolygon) { drawLayer.removeLayer(drawPolygon); drawPolygon = null; }
+    hideResult();
+    document.getElementById('btn-clear').style.display = 'none';
+  }
+
+  document.getElementById('btn-clear').addEventListener('click', function() {
+    clearDrawing();
+    setMode(mode === 'pan' ? 'pan' : mode);
+  });
+
+  function updateClearBtn() {
+    document.getElementById('btn-clear').style.display = drawPoints.length > 0 ? '' : 'none';
+  }
+
+  // ---- Live result (during drawing) ----
+  function showLiveResult() {
+    if (drawPoints.length < 2) return;
+    var card = document.getElementById('resultCard');
+    var grid = document.getElementById('rcGrid');
+    var title = document.getElementById('rcTitle');
+    card.classList.add('show');
+
+    if (mode === 'polyline') {
+      title.textContent = '距离量测（绘制中…）';
+      var line = turf.lineString(drawPoints);
+      var distM = turf.length(line, { units: 'kilometers' }) * 1000;
+      var html = '<div class="rc-item wide"><div class="rc-lbl">当前总距离</div><div class="rc-val">' + formatDist(distM) + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">顶点数</div><div class="rc-val">' + drawPoints.length + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">线段数</div><div class="rc-val">' + (drawPoints.length - 1) + '</div></div>';
+      grid.innerHTML = html;
+    } else if (mode === 'polygon' && drawPoints.length >= 3) {
+      title.textContent = '面积量测（绘制中…）';
+      var poly = turf.polygon([drawPoints.concat([drawPoints[0]])]);
+      var areaM2 = turf.area(poly);
+      var periM = turf.length(turf.polygonToLine(poly), { units: 'kilometers' }) * 1000;
+      var html = '<div class="rc-item"><div class="rc-lbl">当前面积</div><div class="rc-val">' + formatArea(areaM2) + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">合 亩</div><div class="rc-val">' + (areaM2 * 0.0015).toFixed(2) + ' 亩</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">周长</div><div class="rc-val">' + formatDist(periM) + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">顶点数</div><div class="rc-val">' + drawPoints.length + '</div></div>';
+      grid.innerHTML = html;
+    } else if (mode === 'polygon' && drawPoints.length >= 2) {
+      title.textContent = '面积量测（至少需 3 个顶点）';
+      grid.innerHTML = '<div class="rc-item wide"><div class="rc-lbl">已选顶点</div><div class="rc-val">' + drawPoints.length + ' 个</div></div>';
+    }
+  }
+
+  // ---- Final result ----
+  function showFinalResult() {
+    var card = document.getElementById('resultCard');
+    var grid = document.getElementById('rcGrid');
+    var title = document.getElementById('rcTitle');
+    card.classList.add('show');
+    var coords = drawPoints;
+
+    if (mode === 'polyline') {
+      title.textContent = '距离量测结果';
+      var line = turf.lineString(coords);
+      var distM = turf.length(line, { units: 'kilometers' }) * 1000;
+      var html = '<div class="rc-item wide"><div class="rc-lbl">总距离</div><div class="rc-val">' + formatDist(distM) + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">线段数</div><div class="rc-val">' + (coords.length - 1) + ' 段</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">顶点数</div><div class="rc-val">' + coords.length + ' 个</div></div>';
+
+      // Each segment detail
+      for (var i = 1; i < coords.length; i++) {
+        var seg = turf.lineString([coords[i-1], coords[i]]);
+        var segM = turf.length(seg, { units: 'kilometers' }) * 1000;
+        var brg = turf.bearing(turf.point(coords[i-1]), turf.point(coords[i]));
+        html += '<div class="rc-item rc-seg"><div class="rc-lbl">段' + i + ' / 方位角</div><div class="rc-val" style="font-size:14px;">' + formatDist(segM) + ' / ' + brg.toFixed(1) + '°</div></div>';
+      }
+      grid.innerHTML = html;
+    } else {
+      title.textContent = '面积量测结果';
+      var poly = turf.polygon([coords.concat([coords[0]])]);
+      var areaM2 = turf.area(poly);
+      var periM = turf.length(turf.polygonToLine(poly), { units: 'kilometers' }) * 1000;
+      var html = '<div class="rc-item"><div class="rc-lbl">面积</div><div class="rc-val">' + formatArea(areaM2) + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">亩</div><div class="rc-val">' + (areaM2 * 0.0015).toFixed(2) + ' 亩</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">周长</div><div class="rc-val">' + formatDist(periM) + '</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">顶点数</div><div class="rc-val">' + coords.length + ' 个</div></div>';
+      html += '<div class="rc-item"><div class="rc-lbl">公顷</div><div class="rc-val">' + (areaM2 / 10000).toFixed(4) + ' ha</div></div>';
+      if (areaM2 >= 1000000) {
+        html += '<div class="rc-item"><div class="rc-lbl">平方公里</div><div class="rc-val">' + (areaM2 / 1000000).toFixed(4) + ' km²</div></div>';
+      }
+      grid.innerHTML = html;
+    }
+  }
+
+  function hideResult() {
+    document.getElementById('resultCard').classList.remove('show');
+  }
+  document.getElementById('rcClose').addEventListener('click', hideResult);
+
+  // ---- Formatters ----
+  function formatDist(m) {
+    if (m < 0.01) return (m * 1000).toFixed(2) + ' mm';
+    if (m < 1) return (m * 100).toFixed(1) + ' cm';
+    if (m < 1000) return m.toFixed(2) + ' m';
+    return (m / 1000).toFixed(3) + ' km';
+  }
+  function formatArea(m2) {
+    if (m2 < 1) return (m2 * 10000).toFixed(2) + ' cm²';
+    if (m2 < 10000) return m2.toFixed(2) + ' m²';
+    if (m2 < 1000000) return (m2 / 10000).toFixed(4) + ' ha';
+    return (m2 / 1000000).toFixed(4) + ' km²';
+  }
+
+  // ---- Search ----
+  var searchInput = document.getElementById('searchInput');
+  var searchDropdown = document.getElementById('searchDropdown');
+
+  searchInput.addEventListener('input', function() {
+    var q = searchInput.value.trim();
+    if (q.length < 1) { searchDropdown.classList.remove('show'); return; }
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(function() { doSearch(q); }, 350);
+  });
+
+  searchInput.addEventListener('focus', function() {
+    if (searchDropdown.children.length > 0) searchDropdown.classList.add('show');
+  });
+
+  searchInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      var q = searchInput.value.trim();
+      if (q.length >= 1) { if (searchTimer) clearTimeout(searchTimer); doSearch(q); }
+    }
+  });
+
+  document.addEventListener('click', function(e) {
+    if (!e.target.closest('.search-wrap')) searchDropdown.classList.remove('show');
+  });
+
+  function doSearch(query) {
+    // Photon geocoding (OpenStreetMap data), CORS-enabled, works in China
+    var url = 'https://photon.komoot.io/api/?q=' + encodeURIComponent(query) + '&limit=10';
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.timeout = 8000;
+    xhr.onload = function() {
+      if (xhr.status === 200) {
+        try {
+          var data = JSON.parse(xhr.responseText);
+          renderPhotonResults(data);
+        } catch(e) { searchDropdown.classList.remove('show'); }
+      } else {
+        showToast('搜索失败: HTTP ' + xhr.status);
+      }
+    };
+    xhr.onerror = function() {
+      showToast('搜索失败，请检查网络');
+    };
+    xhr.ontimeout = function() {
+      showToast('搜索超时，请重试');
+    };
+    xhr.send();
+  }
+
+  function renderPhotonResults(data) {
+    searchDropdown.innerHTML = '';
+    var features = data && data.features ? data.features : [];
+    if (features.length === 0) {
+      searchDropdown.innerHTML = '<div class="search-item" style="color:#999;">未找到结果</div>';
+      searchDropdown.classList.add('show');
+      return;
+    }
+    for (var i = 0; i < features.length; i++) {
+      (function(feat) {
+        var props = feat.properties || {};
+        var name = props.name || '';
+        var addr = [props.city, props.country].filter(Boolean).join(', ');
+        var div = document.createElement('div');
+        div.className = 'search-item';
+        div.innerHTML = '<div class="sname">' + escHtml(name) + '</div><div class="saddr">' + escHtml(addr) + '</div>';
+        div.addEventListener('click', function() { selectPhotonResult(feat); });
+        div.addEventListener('touchend', function(e) { e.preventDefault(); selectPhotonResult(feat); });
+        searchDropdown.appendChild(div);
+      })(features[i]);
+    }
+    searchDropdown.classList.add('show');
+  }
+
+  function selectPhotonResult(feat) {
+    var coords = feat.geometry && feat.geometry.coordinates;
+    if (!coords || coords.length < 2) { showToast('坐标解析失败'); return; }
+    var lon = parseFloat(coords[0]);
+    var lat = parseFloat(coords[1]);
+    map.setView([lat, lon], 15, { animate: true });
+    if (searchMarker) { map.removeLayer(searchMarker); }
+    var icon = L.divIcon({
+      className: '',
+      html: '<div style="width:16px;height:16px;background:#e74c3c;border:3px solid #fff;border-radius:50%;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></div>',
+      iconSize: [16, 16], iconAnchor: [8, 8]
+    });
+    searchMarker = L.marker([lat, lon], { icon: icon, zIndexOffset: 1000 }).addTo(map);
+    searchDropdown.classList.remove('show');
+    searchInput.value = feat.properties ? (feat.properties.name || '') : '';
+  }
+
+  function escHtml(s) {
+    var d = document.createElement('span');
+    d.textContent = s || '';
+    return d.innerHTML;
+  }
+
+  // ---- Screenshot ----
+  document.getElementById('btn-screenshot').addEventListener('click', function() {
+    showToast('正在生成截图...');
+    html2canvas(document.getElementById('app'), { useCORS: true, scale: 2 }).then(function(canvas) {
+      canvas.toBlob(function(blob) {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = 'map_measure_' + Date.now() + '.png';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('截图已保存');
+      });
+    }).catch(function() { showToast('截图失败，请重试'); });
+  });
+
+  // ---- Settings ----
+  var settingsOverlay = document.getElementById('settingsOverlay');
+  document.getElementById('btn-settings').addEventListener('click', function() {
+    document.getElementById('tdtKeyInput').value = tdtKey;
+    document.getElementById('basemapSelect').value = basemap;
+    settingsOverlay.classList.add('show');
+  });
+  document.getElementById('btnSettingCancel').addEventListener('click', function() {
+    settingsOverlay.classList.remove('show');
+  });
+  document.getElementById('btnSettingSave').addEventListener('click', function() {
+    tdtKey = document.getElementById('tdtKeyInput').value.trim();
+    basemap = document.getElementById('basemapSelect').value;
+    localStorage.setItem('tdt_key', tdtKey);
+    localStorage.setItem('tdt_basemap', basemap);
+    swapBasemap();
+    settingsOverlay.classList.remove('show');
+  });
+
+  // ---- Toast ----
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { toastEl.classList.remove('show'); }, 1800);
+  }
+})();
+</script>
+</body>
+</html>
